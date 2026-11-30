@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KiloCal — Daily Weight &amp; Adaptive Maintenance</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">KC</span>
+        <div>
+          <h1 class="brand-title">KiloCal</h1>
+          <p class="brand-sub">Adaptive TDEE &amp; Daily Energy Balance</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="btn-metrics" class="btn btn-ghost" type="button" title="Manage modular measurements">
+          <span class="icon" aria-hidden="true">＋</span> Metrics
+        </button>
+        <button id="btn-goal" class="btn btn-ghost" type="button" title="Configure target deficit or surplus">
+          <span class="icon" aria-hidden="true">◎</span> Goal
+        </button>
+        <button id="btn-data" class="btn btn-ghost" type="button" title="Backup, CSV/JSON import &amp; storage compaction">
+          <span class="icon" aria-hidden="true">⇵</span> Data
+        </button>
+        <button id="btn-theme" class="btn btn-icon" type="button" aria-label="Toggle light or dark theme" title="Toggle theme">
+          <span id="theme-icon" aria-hidden="true">☾</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <!-- Quick Daily Entry -->
+      <section class="card entry-card" aria-label="Daily Log Entry">
+        <form id="entry-form" class="entry-form" autocomplete="off">
+          <div class="entry-date-group">
+            <button id="date-prev" class="btn btn-icon-sm" type="button" aria-label="Previous day" title="Previous day">‹</button>
+            <input id="entry-date" type="date" required aria-label="Log date" />
+            <button id="date-next" class="btn btn-icon-sm" type="button" aria-label="Next day" title="Next day">›</button>
+            <button id="date-today" class="btn btn-subtle-sm" type="button">Today</button>
+          </div>
+
+          <div class="entry-fields">
+            <label class="field">
+              <span class="field-label">Weight <small>(kg)</small></span>
+              <input id="entry-weight" type="number" step="0.1" min="20" max="400" placeholder="e.g. 76.4" inputmode="decimal" />
+            </label>
+
+            <label class="field">
+              <span class="field-label">Intake <small>(kcal)</small></span>
+              <input id="entry-kcal" type="number" step="1" min="0" max="15000" placeholder="e.g. 2150" inputmode="numeric" />
+            </label>
+
+            <div id="custom-entry-fields" class="custom-entry-fields"></div>
+          </div>
+
+          <div class="entry-actions">
+            <button id="entry-save" class="btn btn-primary" type="submit">Save</button>
+            <button id="entry-delete" class="btn btn-danger-ghost hidden" type="button" title="Delete this day's entry">Delete</button>
+          </div>
+        </form>
+        <div id="entry-feedback" class="entry-feedback" role="status" aria-live="polite"></div>
+      </section>
+
+      <!-- Empty State Banner (shown when no data exists) -->
+      <section id="empty-banner" class="card empty-banner hidden">
+        <div>
+          <strong>Welcome to KiloCal.</strong> Log your weight and calories above to start tracking. Your adaptive maintenance unlocks automatically as you log a few days.
+        </div>
+        <button id="btn-load-sample" class="btn btn-subtle-sm" type="button">Load 30-day sample data</button>
+      </section>
+
+      <!-- KPI Cards -->
+      <section class="kpi-grid" aria-label="Key Metrics">
+        <article class="card kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">Maintenance (TDEE)</span>
+            <span id="kpi-tdee-badge" class="badge">Adaptive</span>
+          </div>
+          <div id="kpi-tdee" class="kpi-value">—</div>
+          <div id="kpi-tdee-sub" class="kpi-sub">Log 3+ days to calculate</div>
+        </article>
+
+        <article class="card kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">7-Day Avg Balance</span>
+            <span id="kpi-week-badge" class="badge">Rolling 7d</span>
+          </div>
+          <div id="kpi-week-balance" class="kpi-value">—</div>
+          <div id="kpi-week-sub" class="kpi-sub">Avg intake vs. maintenance</div>
+        </article>
+
+        <article class="card kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">Selected Day Balance</span>
+            <span id="kpi-day-badge" class="badge">Today</span>
+          </div>
+          <div id="kpi-day-balance" class="kpi-value">—</div>
+          <div id="kpi-day-sub" class="kpi-sub">Intake minus maintenance</div>
+        </article>
+
+        <article class="card kpi-card">
+          <div class="kpi-head">
+            <span class="kpi-label">Trend Weight</span>
+            <span id="kpi-trend-badge" class="badge">Smoothed</span>
+          </div>
+          <div id="kpi-trend-weight" class="kpi-value">—</div>
+          <div id="kpi-trend-sub" class="kpi-sub">Reduces daily scale noise</div>
+        </article>
+      </section>
+
+      <!-- Goal Bar -->
+      <section id="goal-strip" class="card goal-strip hidden" aria-label="Goal Progress">
+        <div class="goal-strip-item">
+          <span class="goal-strip-label">Daily Target</span>
+          <strong id="goal-target-kcal" class="goal-strip-val">—</strong>
+        </div>
+        <div class="goal-strip-item">
+          <span class="goal-strip-label">Target Pace</span>
+          <strong id="goal-target-pace" class="goal-strip-val">—</strong>
+        </div>
+        <div class="goal-strip-item">
+          <span class="goal-strip-label">Current 7d Intake</span>
+          <strong id="goal-actual-intake" class="goal-strip-val">—</strong>
+        </div>
+        <div id="goal-eta-wrap" class="goal-strip-item hidden">
+          <span class="goal-strip-label">Goal Weight ETA</span>
+          <strong id="goal-eta" class="goal-strip-val">—</strong>
+        </div>
+        <button id="goal-edit-inline" class="btn btn-subtle-sm" type="button">Edit Goal</button>
+      </section>
+
+      <!-- Charts -->
+      <section class="charts-section" aria-label="Charts">
+        <div class="section-toolbar">
+          <div class="toolbar-left">
+            <h2 class="section-title">Trends</h2>
+            <select id="custom-chart-select" class="select-sm hidden" aria-label="Select custom measurement chart">
+              <option value="">Custom metric chart…</option>
+            </select>
+          </div>
+          <div class="segmented" role="group" aria-label="Chart timeframe">
+            <button class="seg-btn" data-range="14" type="button">14D</button>
+            <button class="seg-btn active" data-range="30" type="button">30D</button>
+            <button class="seg-btn" data-range="90" type="button">90D</button>
+            <button class="seg-btn" data-range="all" type="button">All</button>
+          </div>
+        </div>
+
+        <div class="charts-grid">
+          <article class="card chart-card">
+            <div class="chart-header">
+              <div>
+                <h3 class="chart-title">Weight &amp; Trend</h3>
+                <p class="chart-legend">
+                  <span class="legend-dot dot-scale"></span> Scale
+                  <span class="legend-dot dot-trend"></span> Trend (EMA)
+                  <span id="legend-goal-wrap" class="hidden"><span class="legend-dot dot-goal"></span> Goal</span>
+                </p>
+              </div>
+              <span id="chart-weight-delta" class="chart-meta"></span>
+            </div>
+            <div id="chart-weight" class="chart-container"></div>
+          </article>
+
+          <article class="card chart-card">
+            <div class="chart-header">
+              <div>
+                <h3 class="chart-title">Calories vs. Maintenance</h3>
+                <p class="chart-legend">
+                  <span class="legend-dot dot-deficit"></span> Deficit
+                  <span class="legend-dot dot-surplus"></span> Surplus
+                  <span class="legend-dot dot-tdee"></span> Maintenance
+                </p>
+              </div>
+              <span id="chart-kcal-avg" class="chart-meta"></span>
+            </div>
+            <div id="chart-kcal" class="chart-container"></div>
+          </article>
+        </div>
+
+        <article id="custom-chart-card" class="card chart-card hidden">
+          <div class="chart-header">
+            <div>
+              <h3 id="custom-chart-title" class="chart-title">Custom Metric</h3>
+              <p class="chart-legend"><span class="legend-dot dot-custom"></span> Logged values</p>
+            </div>
+            <span id="custom-chart-meta" class="chart-meta"></span>
+          </div>
+          <div id="chart-custom" class="chart-container"></div>
+        </article>
+      </section>
+
+      <!-- History Table -->
+      <section class="card history-card" aria-label="Log History">
+        <div class="section-toolbar">
+          <div class="toolbar-left">
+            <h2 class="section-title">History</h2>
+            <span id="history-count" class="muted-meta">0 entries</span>
+          </div>
+          <div class="toolbar-right">
+            <div class="segmented" role="group" aria-label="History view">
+              <button id="tab-daily" class="seg-btn active" type="button">Daily</button>
+              <button id="tab-weekly" class="seg-btn" type="button">Weekly Archive</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-wrap">
+          <table class="history-table">
+            <thead id="history-thead"></thead>
+            <tbody id="history-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <span>KiloCal · 100% local in your browser</span>
+      <span id="footer-storage">0 KB used</span>
+    </footer>
+  </div>
+
+  <!-- Tooltip for SVG Charts -->
+  <div id="chart-tooltip" class="chart-tooltip hidden" role="tooltip"></div>
+
+  <!-- Modal: Goal & Calculation Settings -->
+  <div id="modal-goal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-goal-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="modal-goal-title">Goal &amp; Calculation Settings</h2>
+        <button class="btn btn-icon-sm modal-close" data-close="modal-goal" type="button" aria-label="Close">✕</button>
+      </div>
+      <form id="goal-form" class="modal-body">
+        <label class="switch-row">
+          <span>Enable Goal Mode</span>
+          <input id="setting-goal-enabled" type="checkbox" />
+        </label>
+
+        <div class="form-grid">
+          <label class="field">
+            <span class="field-label">Target Daily Balance <small>(kcal/day)</small></span>
+            <input id="setting-target-balance" type="number" step="50" min="-1500" max="1500" placeholder="-500" />
+            <small class="field-hint">Negative = deficit (e.g. -500), Positive = surplus (+250)</small>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Goal Weight <small>(kg, optional)</small></span>
+            <input id="setting-goal-weight" type="number" step="0.1" min="25" max="300" placeholder="e.g. 72.0" />
+            <small class="field-hint">Shown as a dashed line on your weight chart</small>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Initial Maintenance Prior <small>(kcal)</small></span>
+            <input id="setting-prior-tdee" type="number" step="50" min="1000" max="6000" placeholder="2200" />
+            <small class="field-hint">Stabilizes estimates during your first 7–10 days</small>
+          </label>
+
+          <label class="field">
+            <span class="field-label">Adaptive Window <small>(days)</small></span>
+            <select id="setting-tdee-window">
+              <option value="14">14 days (responsive)</option>
+              <option value="21">21 days (balanced)</option>
+              <option value="28">28 days (very smooth)</option>
+            </select>
+            <small class="field-hint">Lookback window for maintenance calculation</small>
+          </label>
+        </div>
+
+        <div class="modal-footer">
+          <button class="btn btn-ghost modal-close" data-close="modal-goal" type="button">Cancel</button>
+          <button class="btn btn-primary" type="submit">Save Settings</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Modular Measurements -->
+  <div id="modal-metrics" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-metrics-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="modal-metrics-title">Modular Measurements</h2>
+        <button class="btn btn-icon-sm modal-close" data-close="modal-metrics" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">Weight (kg) and Intake (kcal) are always active. Add extra body or habit measurements anytime—they appear automatically in your daily log, history, and charts.</p>
+
+        <div class="preset-chips">
+          <span class="field-label">Quick presets:</span>
+          <button class="chip" data-preset="hip" type="button">+ Hip (cm)</button>
+          <button class="chip" data-preset="waist" type="button">+ Waist (cm)</button>
+          <button class="chip" data-preset="chest" type="button">+ Chest (cm)</button>
+          <button class="chip" data-preset="protein" type="button">+ Protein (g)</button>
+          <button class="chip" data-preset="steps" type="button">+ Steps</button>
+        </div>
+
+        <form id="add-metric-form" class="add-metric-row">
+          <input id="new-metric-name" type="text" placeholder="Custom name (e.g. Thigh)" required maxlength="24" />
+          <input id="new-metric-unit" type="text" placeholder="Unit (e.g. cm)" maxlength="10" />
+          <button class="btn btn-primary" type="submit">Add</button>
+        </form>
+
+        <div id="metrics-list" class="metrics-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Data, Export/Import & Compaction -->
+  <div id="modal-data" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-data-title">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="modal-data-title">Data &amp; Storage</h2>
+        <button class="btn btn-icon-sm modal-close" data-close="modal-data" type="button" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="storage-box">
+          <div class="storage-row">
+            <strong>Local Browser Storage</strong>
+            <span id="storage-usage-text">0 KB / ~5,000 KB</span>
+          </div>
+          <div class="storage-bar">
+            <div id="storage-bar-fill" class="storage-bar-fill" style="width: 0%"></div>
+          </div>
+          <p id="storage-detail" class="field-hint">
+            Each daily entry uses ~100 bytes (10 years ≈ 365 KB). Auto-compaction rolls old daily logs into lightweight weekly summaries when needed.
+          </p>
+        </div>
+
+        <div class="data-section">
+          <h3>Auto-Compaction</h3>
+          <div class="form-grid">
+            <label class="field">
+              <span class="field-label">Keep daily logs for</span>
+              <select id="setting-compact-days">
+                <option value="0">Forever (compact only if &gt; 2 MB)</option>
+                <option value="90">Last 90 days (archive older weekly)</option>
+                <option value="180">Last 180 days (archive older weekly)</option>
+                <option value="365" selected>Last 365 days (archive older weekly)</option>
+              </select>
+            </label>
+            <div class="field align-end">
+              <button id="btn-compact-now" class="btn btn-ghost" type="button">Compact Older Now</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="data-section">
+          <h3>Backup &amp; Restore</h3>
+          <div class="btn-row">
+            <button id="btn-export-json" class="btn btn-ghost" type="button">Export JSON</button>
+            <button id="btn-export-csv" class="btn btn-ghost" type="button">Export CSV</button>
+            <label class="btn btn-ghost file-btn">
+              Import JSON / CSV
+              <input id="input-import-file" type="file" accept=".json,.csv" hidden />
+            </label>
+          </div>
+        </div>
+
+        <div class="data-section danger-zone">
+          <h3>Quick Actions</h3>
+          <div class="btn-row">
+            <button id="btn-sample-modal" class="btn btn-ghost" type="button">Load 30-Day Sample</button>
+            <button id="btn-clear-all" class="btn btn-danger-ghost" type="button">Clear All Data</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modular Scripts (file:// compatible, zero build step) -->
+  <script defer src="js/metrics.js"></script>
+  <script defer src="js/storage.js"></script>
+  <script defer src="js/calc.js"></script>
+  <script defer src="js/charts.js"></script>
+  <script defer src="js/app.js"></script>
+</body>
+</html>
