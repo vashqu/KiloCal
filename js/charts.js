@@ -20,6 +20,14 @@
     return node;
   }
 
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   function filterByRange(series, range) {
     if (!series.length || range === 'all') return series;
     const days = Number(range) || 30;
@@ -286,7 +294,7 @@
     const pts = filterByRange(series, range).filter((p) => p.custom && typeof p.custom[metric.id] === 'number');
 
     if (pts.length < 2) {
-      container.innerHTML = `<div class="chart-empty">Log at least 2 entries for ${metric.name} to view its chart.</div>`;
+      container.innerHTML = `<div class="chart-empty">Log at least 2 entries for ${escapeHtml(metric.name)} to view its chart.</div>`;
       return { metaText: '' };
     }
 
@@ -327,7 +335,7 @@
       dot.addEventListener('mousemove', (ev) => {
         showTooltip(ev, `
           <div class="tooltip-date">${KC.Calc.shortDateLabel(p.date)}</div>
-          <div class="tooltip-row"><span>${metric.name}</span><strong>${val.toFixed(metric.decimals)} ${metric.unit}</strong></div>
+          <div class="tooltip-row"><span>${escapeHtml(metric.name)}</span><strong>${val.toFixed(metric.decimals)} ${escapeHtml(metric.unit)}</strong></div>
         `);
       });
       dot.addEventListener('mouseleave', hideTooltip);

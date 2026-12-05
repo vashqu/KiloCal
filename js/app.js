@@ -25,6 +25,15 @@
     refreshAll();
   }
 
+  /* ---------------- Persistence ---------------- */
+  function persist() {
+    const ok = KC.Storage.save(state);
+    if (!ok) {
+      alert('KiloCal could not save. Browser storage may be blocked or full. Your latest changes will be lost when this page closes, so use Data → Export JSON to keep a copy.');
+    }
+    return ok;
+  }
+
   /* ---------------- Theme ---------------- */
   function getEffectiveTheme() {
     if (state.settings.theme === 'dark' || state.settings.theme === 'light') {
@@ -44,7 +53,7 @@
     const next = getEffectiveTheme() === 'dark' ? 'light' : 'dark';
     state.settings.theme = next;
     applyTheme(next);
-    KC.Storage.save(state);
+    persist();
   }
 
   /* ---------------- Entry Form ---------------- */
@@ -123,20 +132,20 @@
       custom: mergedCustom
     };
 
-    KC.Storage.save(state);
+    const saved = persist();
     selectedDate = dateStr;
     refreshAll();
     loadDateIntoForm(dateStr);
-    flashFeedback(`Saved entry for ${KC.Calc.shortDateLabel(dateStr)}.`);
+    flashFeedback(!saved ? 'Not saved to browser storage.' : `Saved entry for ${KC.Calc.shortDateLabel(dateStr)}.`);
   }
 
   function deleteCurrentEntry() {
     if (!state.entries[selectedDate]) return;
     delete state.entries[selectedDate];
-    KC.Storage.save(state);
+    const saved = persist();
     refreshAll();
     loadDateIntoForm(selectedDate);
-    flashFeedback(`Deleted entry for ${KC.Calc.shortDateLabel(selectedDate)}.`);
+    flashFeedback(!saved ? 'Deletion not saved to browser storage.' : `Deleted entry for ${KC.Calc.shortDateLabel(selectedDate)}.`);
   }
 
   let feedbackTimer = null;
@@ -171,7 +180,7 @@
       tdeeEl.textContent = s.currentTdee.toLocaleString() + ' kcal';
       if (s.tdeeConfidence === 'high') {
         tdeeBadge.textContent = `${s.tdeeWindowUsed}d adaptive`;
-        tdeeSub.textContent = 'Estimated kcal to stay the same weight';
+        tdeeSub.textContent = `Intake logged ${s.tdeeDaysLogged}/${s.tdeeDaysTotal} days`;
       } else if (s.tdeeConfidence === 'building') {
         tdeeBadge.textContent = 'Refining';
         tdeeSub.textContent = `Blended with prior (${s.tdeeWindowUsed}d logged)`;
@@ -198,7 +207,7 @@
       weekEl.classList.add(isDeficit ? 'text-deficit' : 'text-surplus');
       weekBadge.classList.add(isDeficit ? 'badge-deficit' : 'badge-surplus');
       weekBadge.textContent = isDeficit ? 'Deficit' : 'Surplus';
-      weekSub.textContent = `${KC.Calc.formatSignedKcal(s.rolling7TotalBalance)} / wk · ${s.rolling7DaysCount}d logged`;
+      weekSub.textContent = `${KC.Calc.formatSignedKcal(s.rolling7TotalBalance)} / wk · ${s.rolling7DaysCount}/${s.rolling7DaysTotal}d logged`;
     } else {
       weekEl.textContent = '—';
       weekBadge.textContent = 'Rolling 7d';
@@ -369,7 +378,7 @@
       tbody.innerHTML = rows.map((p) => {
         const balCls = p.balance === null ? '' : (p.balance <= 0 ? 'text-deficit' : 'text-surplus');
         return `<tr>
-          <td><strong>${p.date}</strong></td>
+          <td><strong>${escapeHtml(p.date)}</strong></td>
           <td>${p.weight !== null ? p.weight.toFixed(1) + ' kg' : '—'}</td>
           <td>${p.trendWeight !== null ? p.trendWeight.toFixed(1) + ' kg' : '—'}</td>
           <td>${p.kcal !== null ? p.kcal.toLocaleString() : '—'}</td>
@@ -379,7 +388,7 @@
             const v = p.custom && typeof p.custom[m.id] === 'number' ? p.custom[m.id].toFixed(m.decimals) + (m.unit ? ' ' + m.unit : '') : '—';
             return `<td>${escapeHtml(v)}</td>`;
           }).join('')}
-          <td><button class="row-action" data-edit-date="${p.date}" type="button">Edit</button></td>
+          <td><button class="row-action" data-edit-date="${escapeHtml(p.date)}" type="button">Edit</button></td>
         </tr>`;
       }).join('');
     } else {
@@ -401,8 +410,8 @@
       }
 
       tbody.innerHTML = weeks.map((w) => `<tr>
-        <td><strong>${w.weekStart}</strong> → ${w.weekEnd}</td>
-        <td>${w.daysLogged}d</td>
+        <td><strong>${escapeHtml(w.weekStart)}</strong> → ${escapeHtml(w.weekEnd)}</td>
+        <td>${escapeHtml(w.daysLogged)}d</td>
         <td>${w.avgWeight !== null ? w.avgWeight.toFixed(1) + ' kg' : '—'}</td>
         <td>${w.avgKcal !== null ? w.avgKcal.toLocaleString() + ' kcal' : '—'}</td>
         ${activeMetrics.map((m) => {
@@ -450,7 +459,7 @@
     state.settings.priorTdee = Number.isFinite(prior) ? prior : 2250;
     state.settings.tdeeWindow = parseInt($('setting-tdee-window').value, 10) || 14;
 
-    KC.Storage.save(state);
+    persist();
     closeModal('modal-goal');
     refreshAll();
   }
@@ -482,7 +491,7 @@
       return;
     }
     state.metrics.push(metricObj);
-    KC.Storage.save(state);
+    persist();
     renderCustomEntryInputs();
     loadDateIntoForm(selectedDate);
     renderMetricsModalList();
@@ -557,7 +566,7 @@
       if (remId) {
         state.metrics = state.metrics.filter((m) => m.id !== remId);
         if (selectedCustomChartId === remId) selectedCustomChartId = '';
-        KC.Storage.save(state);
+        persist();
         renderCustomEntryInputs();
         loadDateIntoForm(selectedDate);
         renderMetricsModalList();
@@ -570,7 +579,7 @@
       if (togId) {
         const m = state.metrics.find((x) => x.id === togId);
         if (m) m.active = e.target.checked;
-        KC.Storage.save(state);
+        persist();
         renderCustomEntryInputs();
         loadDateIntoForm(selectedDate);
         refreshAll();
@@ -618,14 +627,21 @@
     // Data, Compaction & Sample Data
     $('setting-compact-days').addEventListener('change', (e) => {
       state.settings.compactAfterDays = parseInt(e.target.value, 10) || 0;
-      KC.Storage.save(state);
+      persist();
       renderStorageInfo();
     });
 
     $('btn-compact-now').addEventListener('click', () => {
-      const keep = Number(state.settings.compactAfterDays) || 180;
+      const keep = Number(state.settings.compactAfterDays) || 0;
+      if (keep === 0) {
+        alert('Daily logs are set to be kept forever, so nothing was compacted. Choose a retention period first.');
+        return;
+      }
       const compacted = KC.Storage.compactOlderThan(state, keep);
-      KC.Storage.save(state);
+      if (!persist()) {
+        refreshAll();
+        return;
+      }
       refreshAll();
       alert(compacted > 0
         ? `Compacted ${compacted} older daily entries into weekly archive summaries.`
@@ -643,12 +659,12 @@
         try {
           const res = KC.Storage.importFileText(String(reader.result || ''), file.name, state);
           state = res.state;
-          KC.Storage.save(state);
+          const saved = persist();
           renderCustomEntryInputs();
           loadDateIntoForm(selectedDate);
           refreshAll();
           closeModal('modal-data');
-          flashFeedback(`Imported ${res.importedCount} entries from ${file.name}.`);
+          flashFeedback(!saved ? 'Import not saved to browser storage.' : `Imported ${res.importedCount} entries from ${file.name}.`);
         } catch (err) {
           alert('Import failed: ' + err.message);
         } finally {
@@ -660,11 +676,11 @@
 
     const loadSample = () => {
       state = KC.Storage.generateSampleData(state);
-      KC.Storage.save(state);
+      const saved = persist();
       loadDateIntoForm(KC.Calc.todayStr());
       refreshAll();
       closeModal('modal-data');
-      flashFeedback('Loaded 30-day sample dataset.');
+      flashFeedback(saved ? 'Loaded 30-day sample dataset.' : 'Sample data not saved to browser storage.');
     };
     $('btn-load-sample').addEventListener('click', loadSample);
     $('btn-sample-modal').addEventListener('click', loadSample);
@@ -672,12 +688,12 @@
     $('btn-clear-all').addEventListener('click', () => {
       if (!confirm('Clear all KiloCal logs and archived weeks? Export a backup first if you want to keep your data.')) return;
       state = KC.Storage.defaultState();
-      KC.Storage.save(state);
+      const saved = persist();
       renderCustomEntryInputs();
       loadDateIntoForm(KC.Calc.todayStr());
       refreshAll();
       closeModal('modal-data');
-      flashFeedback('All data cleared.');
+      flashFeedback(saved ? 'All data cleared.' : 'Cleared data was not saved to browser storage.');
     });
   }
 

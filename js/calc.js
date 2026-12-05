@@ -3,6 +3,11 @@
  *
  * Physics reference: 1 kg of body mass change ≈ 7,700 kcal.
  * Maintenance (TDEE) ≈ Avg Daily Intake - (Trend Weight Change * 7700 / Span Days).
+ *
+ * Gaps are filled for calculation only; filled values are never stored or exported.
+ * - Weight: interpolated linearly between two real weigh-ins, never extrapolated.
+ * - Intake: mean of the same day type (weekday/weekend) over the previous 28 days,
+ *   shrunk toward the overall mean of those days.
  * During the first ~10 days, smoothly blends with the user's initial prior TDEE so
  * short-term water fluctuations don't produce wild estimates.
  */
@@ -12,6 +17,9 @@
   const KC = (global.KiloCal = global.KiloCal || {});
   const KCAL_PER_KG = 7700;
   const EMA_ALPHA = 0.16; // Responsive ~11-day exponential smoothing
+  const FILL_LOOKBACK_DAYS = 28;
+  const FILL_SHRINK_DAYS = 2; // Weight of the overall mean, in equivalent days
+  const MATURE_SPAN_DAYS = 12; // Weigh-in span at which an estimate needs no blending
 
   function pad2(n) {
     return n < 10 ? '0' + n : String(n);
@@ -46,6 +54,69 @@
     return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   }
 
+  function isWeekend(dateStr) {
+    const day = parseDate(dateStr).getDay();
+    return day === 0 || day === 6;
+  }
+
+  const sum = (nums) => nums.reduce((a, b) => a + b, 0);
+
+  // Daily trend weight for every date from the first weigh-in to the last one
+  function trendByDate(entries, weighDates) {
+    const out = {};
+    let ema = null;
+    weighDates.forEach((date, i) => {
+      const w = entries[date].weight;
+      if (i === 0) {
+        ema = w;
+      } else {
+        const prevDate = weighDates[i - 1];
+        const prevW = entries[prevDate].weight;
+        const gap = daysBetween(prevDate, date);
+        for (let k = 1; k <= gap; k++) {
+          ema += EMA_ALPHA * (prevW + ((w - prevW) * k) / gap - ema);
+          out[addDays(prevDate, k)] = ema;
+        }
+      }
+      out[date] = ema;
+    });
+    return out;
+  }
+
+  // Estimated intake for an unlogged date, using only earlier logged days
+  function estimateKcal(entries, date) {
+    const all = [];
+    const sameType = [];
+    const weekend = isWeekend(date);
+    for (let k = 1; k <= FILL_LOOKBACK_DAYS; k++) {
+      const d = addDays(date, -k);
+      const e = entries[d];
+      if (!e || typeof e.kcal !== 'number') continue;
+      all.push(e.kcal);
+      if (isWeekend(d) === weekend) sameType.push(e.kcal);
+    }
+    if (!all.length) return null;
+    const overall = sum(all) / all.length;
+    return (sum(sameType) + FILL_SHRINK_DAYS * overall) / (sameType.length + FILL_SHRINK_DAYS);
+  }
+
+  // Average intake over every calendar day in [from, to], estimating unlogged days
+  function averageIntake(entries, from, to) {
+    const values = [];
+    let logged = 0;
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      const e = entries[d];
+      if (e && typeof e.kcal === 'number') {
+        values.push(e.kcal);
+        logged++;
+      } else {
+        const est = estimateKcal(entries, d);
+        if (est !== null) values.push(est);
+      }
+    }
+    return { avg: values.length ? sum(values) / values.length : null, logged, days: values.length };
+  }
+
   /**
    * Builds a sorted daily timeline with:
    * - scaleWeight, trendWeight (time-aware EMA)
@@ -73,6 +144,9 @@
           rolling7AvgBalance: null,
           rolling7TotalBalance: null,
           rolling7DaysCount: 0,
+          rolling7DaysTotal: 0,
+          tdeeDaysLogged: 0,
+          tdeeDaysTotal: 0,
           trendWeight: null,
           latestScaleWeight: null,
           weeklyWeightRate: null
@@ -80,40 +154,29 @@
       };
     }
 
-    // Step 1: Compute time-aware EMA trend weight across logged weight entries
-    const series = [];
-    let ema = null;
-    let lastWeightDate = null;
+    // Step 1: Time-aware EMA trend weight, interpolating between weigh-ins
+    const weighDates = dates.filter((d) => typeof entries[d].weight === 'number');
+    const trend = trendByDate(entries, weighDates);
 
-    dates.forEach((date) => {
+    const series = dates.map((date) => {
       const e = entries[date];
-      const w = typeof e.weight === 'number' ? e.weight : null;
-      const kcal = typeof e.kcal === 'number' ? e.kcal : null;
-
-      if (w !== null) {
-        if (ema === null) {
-          ema = w;
-        } else {
-          // Adjust smoothing factor for multi-day gaps so skipped days don't skew EMA
-          const gap = Math.max(1, daysBetween(lastWeightDate, date));
-          const effAlpha = 1 - Math.pow(1 - EMA_ALPHA, gap);
-          ema = ema + effAlpha * (w - ema);
-        }
-        lastWeightDate = date;
-      }
-
-      series.push({
+      return {
         date,
-        weight: w,
-        trendWeight: ema !== null ? Number(ema.toFixed(3)) : null,
-        kcal,
+        weight: typeof e.weight === 'number' ? e.weight : null,
+        trendWeight: date in trend ? Number(trend[date].toFixed(3)) : null,
+        kcal: typeof e.kcal === 'number' ? e.kcal : null,
         custom: e.custom || {},
         estMaintenance: null,
         balance: null
-      });
+      };
     });
 
     // Step 2: Compute adaptive maintenance (TDEE) at each point using rolling lookback
+    const firstKcalDate = dates.find((d) => typeof entries[d].kcal === 'number');
+    let lastEstimate = null;
+    let matureEstimate = null;
+    let intakeCoverage = { logged: 0, days: 0 };
+
     series.forEach((pt, idx) => {
       const minDate = addDays(pt.date, -windowDays);
       // Gather points in [minDate, pt.date]
@@ -124,33 +187,38 @@
       }
       winPts.reverse();
 
-      const weightPts = winPts.filter((p) => p.trendWeight !== null);
-      const kcalPts = winPts.filter((p) => p.kcal !== null);
+      // Only real weigh-ins may start or end the weight change
+      const weightPts = winPts.filter((p) => p.weight !== null);
+      const kcalCount = winPts.filter((p) => p.kcal !== null).length;
+      const spanDays = weightPts.length >= 2
+        ? daysBetween(weightPts[0].date, weightPts[weightPts.length - 1].date)
+        : 0;
 
-      if (weightPts.length >= 2 && kcalPts.length >= 2) {
-        const firstW = weightPts[0];
-        const lastW = weightPts[weightPts.length - 1];
-        const spanDays = daysBetween(firstW.date, lastW.date);
+      if (spanDays >= 2 && kcalCount >= 2) {
+        const from = minDate > firstKcalDate ? minDate : firstKcalDate;
+        const intake = averageIntake(entries, from, pt.date);
+        const deltaKg = weightPts[weightPts.length - 1].trendWeight - weightPts[0].trendWeight;
+        const rawObservedTdee = intake.avg - (deltaKg * KCAL_PER_KG) / spanDays;
 
-        if (spanDays >= 2) {
-          const avgKcal = kcalPts.reduce((s, p) => s + p.kcal, 0) / kcalPts.length;
-          const deltaKg = lastW.trendWeight - firstW.trendWeight;
-          const impliedDailyBalance = (deltaKg * KCAL_PER_KG) / spanDays;
-          const rawObservedTdee = avgKcal - impliedDailyBalance;
-
-          // Smooth ramp-up: blend with priorTdee during early days (< 10 days span)
-          // so Day 3 water noise never causes unrealistic spikes.
-          let tdee = rawObservedTdee;
-          if (priorTdee && spanDays < 12) {
-            const observedWeight = Math.min(1, Math.max(0, (spanDays - 1) / 11));
-            tdee = priorTdee * (1 - observedWeight) + rawObservedTdee * observedWeight;
-          }
-
-          // Guardrail clamp for extreme outliers
-          tdee = Math.max(800, Math.min(7000, Math.round(tdee)));
-          pt.estMaintenance = tdee;
+        // Short weigh-in spans are noisy: blend with the last full-span estimate,
+        // or with the user's prior during the first days
+        let tdee = rawObservedTdee;
+        const anchor = matureEstimate !== null ? matureEstimate : priorTdee;
+        if (anchor && spanDays < MATURE_SPAN_DAYS) {
+          const observedWeight = Math.min(1, Math.max(0, (spanDays - 1) / (MATURE_SPAN_DAYS - 1)));
+          tdee = anchor * (1 - observedWeight) + rawObservedTdee * observedWeight;
         }
-      } else if (priorTdee && kcalPts.length >= 1) {
+
+        // Guardrail clamp for extreme outliers
+        tdee = Math.max(800, Math.min(7000, Math.round(tdee)));
+        pt.estMaintenance = tdee;
+        lastEstimate = tdee;
+        if (spanDays >= MATURE_SPAN_DAYS) matureEstimate = tdee;
+        intakeCoverage = intake;
+      } else if (lastEstimate !== null) {
+        // Too few recent weigh-ins: hold the last estimate
+        pt.estMaintenance = lastEstimate;
+      } else if (priorTdee && kcalCount >= 1) {
         // Fallback to prior on Day 1-2 if configured
         pt.estMaintenance = Math.round(priorTdee);
       }
@@ -168,18 +236,15 @@
 
     // Step 3: Rolling 7-day summary ending at latest logged date (or today if recent)
     const refDate = latestDate > todayStr() ? latestDate : todayStr();
-    const sevenDaysAgo = addDays(refDate, -6);
-    let last7 = series.filter((p) => p.date >= sevenDaysAgo && p.date <= refDate);
     // If user hasn't logged in the last 7 calendar days, use the last 7 days ending at latestDate
-    if (last7.length === 0) {
-      const fallbackStart = addDays(latestDate, -6);
-      last7 = series.filter((p) => p.date >= fallbackStart && p.date <= latestDate);
-    }
-
-    const last7KcalPts = last7.filter((p) => p.kcal !== null);
-    const rolling7AvgKcal = last7KcalPts.length
-      ? Math.round(last7KcalPts.reduce((s, p) => s + p.kcal, 0) / last7KcalPts.length)
-      : null;
+    const endDate = latestDate < addDays(refDate, -6) ? latestDate : refDate;
+    const startDate = addDays(endDate, -6);
+    // Days after the latest entry are not gaps yet, so they are not estimated
+    const fillEnd = endDate < latestDate ? endDate : latestDate;
+    const week = firstKcalDate
+      ? averageIntake(entries, startDate > firstKcalDate ? startDate : firstKcalDate, fillEnd)
+      : { avg: null, logged: 0, days: 0 };
+    const rolling7AvgKcal = week.logged ? Math.round(week.avg) : null;
 
     // Latest TDEE and confidence
     let currentTdee = null;
@@ -204,7 +269,7 @@
     const rolling7TotalBalance = rolling7AvgBalance !== null ? rolling7AvgBalance * 7 : null;
 
     // Trend weight & weekly weight change rate
-    const weightSeries = series.filter((p) => p.trendWeight !== null);
+    const weightSeries = series.filter((p) => p.weight !== null);
     const latestWeightPt = weightSeries.length ? weightSeries[weightSeries.length - 1] : null;
     let weeklyWeightRate = null;
     if (weightSeries.length >= 2) {
@@ -232,7 +297,10 @@
         rolling7AvgKcal,
         rolling7AvgBalance,
         rolling7TotalBalance,
-        rolling7DaysCount: last7KcalPts.length,
+        rolling7DaysCount: week.logged,
+        rolling7DaysTotal: week.days,
+        tdeeDaysLogged: intakeCoverage.logged,
+        tdeeDaysTotal: intakeCoverage.days,
         trendWeight: latestWeightPt ? Number(latestWeightPt.trendWeight.toFixed(1)) : null,
         latestScaleWeight: latestWeightPt ? latestWeightPt.weight : null,
         weeklyWeightRate

@@ -27,17 +27,155 @@
     };
   }
 
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+  const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
+  const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+
+  function numberMap(obj) {
+    const out = {};
+    if (isObject(obj)) {
+      Object.keys(obj).forEach((k) => {
+        if (numOrNull(obj[k]) !== null) out[k] = obj[k];
+      });
+    }
+    return out;
+  }
+
+  // Stored and imported data is untrusted: keep only well-formed values.
+  function cleanEntries(entries) {
+    const out = {};
+    if (isObject(entries)) {
+      Object.keys(entries).forEach((date) => {
+        const e = entries[date];
+        if (!DATE_RE.test(date) || !isObject(e)) return;
+        out[date] = { weight: numOrNull(e.weight), kcal: numOrNull(e.kcal), custom: numberMap(e.custom) };
+      });
+    }
+    return out;
+  }
+
+  function cleanStats(stats) {
+    const src = isObject(stats) ? stats : {};
+    return { sum: numOrNull(src.sum) || 0, count: numOrNull(src.count) || 0 };
+  }
+
+  // `base` holds totals from records archived before per-day values were kept
+  function cleanBase(base) {
+    const custom = {};
+    if (isObject(base.custom)) {
+      Object.keys(base.custom).forEach((k) => { custom[k] = cleanStats(base.custom[k]); });
+    }
+    return {
+      days: numOrNull(base.days) || 0,
+      weight: cleanStats(base.weight),
+      kcal: cleanStats(base.kcal),
+      custom
+    };
+  }
+
+  // Older records only stored averages, so their per-value counts are assumed to equal daysLogged
+  function baseFromAverages(w) {
+    const days = numOrNull(w.daysLogged) || 0;
+    const stats = (avg) => (numOrNull(avg) !== null ? { sum: avg * days, count: days } : { sum: 0, count: 0 });
+    const custom = {};
+    const avgs = numberMap(w.customAvgs);
+    Object.keys(avgs).forEach((k) => { custom[k] = stats(avgs[k]); });
+    return { days, weight: stats(w.avgWeight), kcal: stats(w.avgKcal), custom };
+  }
+
+  function summarizeWeek(weekStart, base, days) {
+    const dayList = Object.keys(days).sort().map((d) => days[d]);
+    const average = (baseStats, values, digits) => {
+      const nums = values.filter((v) => typeof v === 'number');
+      const count = (baseStats ? baseStats.count : 0) + nums.length;
+      if (!count) return null;
+      const sum = nums.reduce((a, b) => a + b, baseStats ? baseStats.sum : 0);
+      return Number((sum / count).toFixed(digits));
+    };
+
+    const keys = new Set(Object.keys(base ? base.custom : {}));
+    dayList.forEach((d) => Object.keys(d.custom).forEach((k) => keys.add(k)));
+    const customAvgs = {};
+    keys.forEach((k) => {
+      const avg = average(base && base.custom[k], dayList.map((d) => d.custom[k]), 2);
+      if (avg !== null) customAvgs[k] = avg;
+    });
+
+    const record = {
+      weekStart,
+      weekEnd: KC.Calc.addDays(weekStart, 6),
+      avgWeight: average(base && base.weight, dayList.map((d) => d.weight), 2),
+      avgKcal: average(base && base.kcal, dayList.map((d) => d.kcal), 0),
+      daysLogged: (base ? base.days : 0) + dayList.length,
+      customAvgs,
+      days
+    };
+    if (base) record.base = base;
+    return record;
+  }
+
+  function cleanArchive(archive) {
+    if (!Array.isArray(archive)) return [];
+    return archive
+      .filter((w) => isObject(w) && DATE_RE.test(w.weekStart))
+      .map((w) => {
+        let base = null;
+        if (isObject(w.base)) base = cleanBase(w.base);
+        else if (!isObject(w.days)) base = baseFromAverages(w);
+        return summarizeWeek(w.weekStart, base, cleanEntries(w.days));
+      });
+  }
+
+  // Combine two archives without dropping weeks or days; `incoming` wins on conflicts
+  function mergeArchives(current, incoming) {
+    const map = {};
+    cleanArchive(current).forEach((w) => { map[w.weekStart] = w; });
+    cleanArchive(incoming).forEach((w) => {
+      const prev = map[w.weekStart];
+      map[w.weekStart] = prev
+        ? summarizeWeek(w.weekStart, w.base || prev.base || null, Object.assign({}, prev.days, w.days))
+        : w;
+    });
+    return Object.values(map).sort((a, b) => a.weekStart.localeCompare(b.weekStart));
+  }
+
+  function cleanMetrics(metrics) {
+    if (!Array.isArray(metrics)) return [];
+    return metrics
+      .filter((m) => isObject(m) && m.id && m.name)
+      .map((m) => {
+        const decimals = Number.isInteger(m.decimals) && m.decimals >= 0 && m.decimals <= 6 ? m.decimals : 1;
+        return {
+          id: String(m.id),
+          name: String(m.name),
+          unit: String(m.unit || ''),
+          step: String(m.step || (decimals === 0 ? '1' : '0.1')),
+          decimals,
+          active: m.active !== false
+        };
+      });
+  }
+
+  function readStored() {
+    try {
+      return global.localStorage.getItem(STORAGE_KEY);
+    } catch (e) {
+      console.warn('KiloCal: localStorage is not readable.', e);
+      return null;
+    }
+  }
+
   function load() {
     try {
-      const raw = global.localStorage.getItem(STORAGE_KEY);
+      const raw = readStored();
       if (!raw) return defaultState();
       const parsed = JSON.parse(raw);
       const base = defaultState();
       return {
         version: 1,
-        entries: parsed.entries && typeof parsed.entries === 'object' ? parsed.entries : {},
-        weeklyArchive: Array.isArray(parsed.weeklyArchive) ? parsed.weeklyArchive : [],
-        metrics: Array.isArray(parsed.metrics) ? parsed.metrics : [],
+        entries: cleanEntries(parsed.entries),
+        weeklyArchive: cleanArchive(parsed.weeklyArchive),
+        metrics: cleanMetrics(parsed.metrics),
         settings: Object.assign({}, base.settings, parsed.settings || {})
       };
     } catch (e) {
@@ -46,16 +184,21 @@
     }
   }
 
+  // Returns false if the browser refused the write (storage blocked or full)
   function save(state) {
     // Run lightweight age/size auto-compaction before persisting
     autoCompactIfNeeded(state);
-    const json = JSON.stringify(state);
-    global.localStorage.setItem(STORAGE_KEY, json);
-    return json.length * 2; // approximate UTF-16 bytes in localStorage
+    try {
+      global.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return true;
+    } catch (e) {
+      console.warn('KiloCal: Failed to write localStorage.', e);
+      return false;
+    }
   }
 
   function getUsageStats() {
-    const raw = global.localStorage.getItem(STORAGE_KEY) || '';
+    const raw = readStored() || '';
     const bytes = raw.length * 2;
     const kb = bytes / 1024;
     const pct = Math.min(100, (bytes / MAX_LOCALSTORAGE_BYTES) * 100);
@@ -87,8 +230,8 @@
     const buckets = {};
     toArchive.forEach((dateStr) => {
       const ws = getWeekStart(dateStr);
-      if (!buckets[ws]) buckets[ws] = [];
-      buckets[ws].push({ date: dateStr, entry: state.entries[dateStr] });
+      if (!buckets[ws]) buckets[ws] = {};
+      buckets[ws][dateStr] = state.entries[dateStr];
     });
 
     const existingMap = {};
@@ -97,35 +240,11 @@
     });
 
     Object.keys(buckets).forEach((ws) => {
-      const rows = buckets[ws];
-      const weights = rows.map((r) => r.entry.weight).filter((v) => typeof v === 'number');
-      const kcals = rows.map((r) => r.entry.kcal).filter((v) => typeof v === 'number');
-
-      const customSums = {};
-      const customCounts = {};
-      rows.forEach((r) => {
-        const c = r.entry.custom || {};
-        Object.keys(c).forEach((k) => {
-          if (typeof c[k] === 'number') {
-            customSums[k] = (customSums[k] || 0) + c[k];
-            customCounts[k] = (customCounts[k] || 0) + 1;
-          }
-        });
-      });
-
-      const customAvgs = {};
-      Object.keys(customSums).forEach((k) => {
-        customAvgs[k] = Number((customSums[k] / customCounts[k]).toFixed(2));
-      });
-
-      existingMap[ws] = {
-        weekStart: ws,
-        weekEnd: KC.Calc.addDays(ws, 6),
-        avgWeight: weights.length ? Number((weights.reduce((a, b) => a + b, 0) / weights.length).toFixed(2)) : null,
-        avgKcal: kcals.length ? Math.round(kcals.reduce((a, b) => a + b, 0) / kcals.length) : null,
-        daysLogged: rows.length,
-        customAvgs
-      };
+      const prev = existingMap[ws];
+      let base = null;
+      if (prev) base = prev.base || (prev.days ? null : baseFromAverages(prev));
+      const days = Object.assign({}, prev && prev.days, cleanEntries(buckets[ws]));
+      existingMap[ws] = summarizeWeek(ws, base, days);
     });
 
     toArchive.forEach((d) => delete state.entries[d]);
@@ -162,10 +281,14 @@
     downloadFile(filename, JSON.stringify(state, null, 2), 'application/json');
   }
 
+  // CSV is split on commas without quoting, so headers must not contain them
+  const csvSafe = (s) => String(s).replace(/[,"\r\n]+/g, ' ').trim();
+  const csvHeader = (m) => csvSafe(m.id) + (m.unit ? ' [' + csvSafe(m.unit) + ']' : '');
+
   function exportCSV(state) {
     const customMetrics = state.metrics || [];
     const headers = ['date', 'weight_kg', 'intake_kcal'].concat(
-      customMetrics.map((m) => m.id + (m.unit ? '_' + m.unit : ''))
+      customMetrics.map(csvHeader)
     );
     const dates = Object.keys(state.entries).sort();
     const lines = [headers.join(',')];
@@ -196,43 +319,86 @@
         throw new Error('Invalid KiloCal JSON backup.');
       }
       const merged = defaultState();
-      merged.entries = Object.assign({}, currentState.entries, parsed.entries);
-      merged.weeklyArchive = Array.isArray(parsed.weeklyArchive) ? parsed.weeklyArchive : currentState.weeklyArchive;
-      merged.metrics = Array.isArray(parsed.metrics) ? parsed.metrics : currentState.metrics;
+      const imported = cleanEntries(parsed.entries);
+      merged.entries = Object.assign({}, currentState.entries, imported);
+      merged.weeklyArchive = mergeArchives(currentState.weeklyArchive, parsed.weeklyArchive);
+      // Keep metrics that only exist locally so their logged values stay visible
+      const metricMap = new Map();
+      cleanMetrics(currentState.metrics).concat(cleanMetrics(parsed.metrics))
+        .forEach((m) => metricMap.set(m.id, m));
+      merged.metrics = Array.from(metricMap.values());
       merged.settings = Object.assign({}, merged.settings, currentState.settings, parsed.settings || {});
-      return { state: merged, importedCount: Object.keys(parsed.entries).length };
+      return { state: merged, importedCount: Object.keys(imported).length };
     }
 
     // CSV Import
     const lines = text.trim().split(/\r?\n/).filter(Boolean);
     if (lines.length < 2) throw new Error('CSV file has no data rows.');
-    const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
-    const dateIdx = headers.findIndex((h) => h === 'date');
-    const weightIdx = headers.findIndex((h) => h.startsWith('weight'));
-    const kcalIdx = headers.findIndex((h) => h.includes('kcal') || h.includes('cal'));
+    const rawHeaders = lines[0].replace(/^﻿/, '').split(',').map((h) => h.trim().replace(/^"(.*)"$/, '$1'));
+    const headers = rawHeaders.map((h) => h.toLowerCase());
+    const findColumn = (exact, fallback) => {
+      const i = headers.indexOf(exact);
+      return i !== -1 ? i : headers.findIndex(fallback);
+    };
+    const dateIdx = headers.indexOf('date');
+    const weightIdx = findColumn('weight_kg', (h) => h.startsWith('weight'));
+    const kcalIdx = findColumn('intake_kcal', (h) => /(^|[^a-z])(kcal|cals?|calories)($|[^a-z])/.test(h));
 
     if (dateIdx === -1) throw new Error('CSV must include a "date" column (YYYY-MM-DD).');
 
     let count = 0;
     const nextState = JSON.parse(JSON.stringify(currentState));
+    const rows = lines.slice(1).map((line) => line.split(',').map((c) => c.trim()));
+    const toNumber = (v) => {
+      const n = v === undefined || v === '' ? NaN : Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
 
-    for (let i = 1; i < lines.length; i++) {
-      const cols = lines[i].split(',').map((c) => c.trim());
+    // Every other column with numeric values is a custom measurement
+    const customColumns = [];
+    rawHeaders.forEach((header, idx) => {
+      if (!header || idx === dateIdx || idx === weightIdx || idx === kcalIdx) return;
+      if (!rows.some((cols) => toNumber(cols[idx]) !== null)) return;
+
+      const lower = headers[idx];
+      // Match current headers ("id [unit]") and ones from earlier exports ("id_unit")
+      const matches = (m) => [csvHeader(m), m.id + (m.unit ? '_' + m.unit : ''), m.id]
+        .some((h) => h.toLowerCase() === lower);
+      let metric = nextState.metrics.find(matches);
+      if (!metric) {
+        const preset = Object.values(KC.Metrics.PRESETS).find(matches);
+        const bracket = header.match(/^(.*?)\s*\[(.*)\]$/);
+        if (preset) metric = KC.Metrics.getPreset(preset.id);
+        else if (bracket) metric = KC.Metrics.createMetric(bracket[1], bracket[2], { id: bracket[1] });
+        else metric = KC.Metrics.createMetric(header, '', { id: header });
+        const sameId = nextState.metrics.find((m) => m.id === metric.id);
+        if (sameId) metric = sameId;
+        else nextState.metrics.push(metric);
+      }
+      customColumns.push({ idx, id: metric.id });
+    });
+
+    rows.forEach((cols) => {
       const dateStr = cols[dateIdx];
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue;
+      if (!DATE_RE.test(dateStr)) return;
 
-      const weight = weightIdx >= 0 && cols[weightIdx] !== '' ? parseFloat(cols[weightIdx]) : null;
-      const kcal = kcalIdx >= 0 && cols[kcalIdx] !== '' ? parseFloat(cols[kcalIdx]) : null;
-      if (weight === null && kcal === null) continue;
+      const weight = weightIdx >= 0 ? toNumber(cols[weightIdx]) : null;
+      const kcal = kcalIdx >= 0 ? toNumber(cols[kcalIdx]) : null;
+      const custom = {};
+      customColumns.forEach((c) => {
+        const v = toNumber(cols[c.idx]);
+        if (v !== null) custom[c.id] = v;
+      });
+      if (weight === null && kcal === null && Object.keys(custom).length === 0) return;
 
       const prev = nextState.entries[dateStr] || { weight: null, kcal: null, custom: {} };
       nextState.entries[dateStr] = {
-        weight: Number.isFinite(weight) ? weight : prev.weight,
-        kcal: Number.isFinite(kcal) ? Math.round(kcal) : prev.kcal,
-        custom: prev.custom || {}
+        weight: weight !== null ? weight : prev.weight,
+        kcal: kcal !== null ? Math.round(kcal) : prev.kcal,
+        custom: Object.assign({}, prev.custom, custom)
       };
       count++;
-    }
+    });
     return { state: nextState, importedCount: count };
   }
 

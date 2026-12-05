@@ -25,12 +25,18 @@ A lightweight, fast, browser-only daily weight and calorie tracker that calculat
 ### 2. Calculated Metrics
 | Metric | Unit | How It Works |
 | :--- | :--- | :--- |
-| **Trend Weight (EMA)** | `kg` | Exponential moving average (`α = 0.16`, time-gap aware) that smooths out daily water, salt, and digestion fluctuations. |
-| **Maintenance (Adaptive TDEE)** | `kcal/day` | Estimated daily calories to stay the same weight, calculated over a rolling lookback window (14 / 21 / 28 days): `Avg Intake − (ΔTrend Weight × 7,700 / Span Days)`. Smoothly blends with an optional initial prior during your first ~10 days. |
+| **Trend Weight (EMA)** | `kg` | Exponential moving average (`α = 0.16`) that smooths out daily water, salt, and digestion fluctuations. |
+| **Maintenance (Adaptive TDEE)** | `kcal/day` | Estimated daily calories to stay the same weight, calculated over a rolling lookback window (14 / 21 / 28 days): `Avg Intake − (ΔTrend Weight × 7,700 / Span Days)`, measured between real weigh-ins. Smoothly blends with an optional initial prior during your first ~10 days. |
 | **Selected Day Balance** | `kcal` | `Intake − Maintenance` for the selected date (negative = deficit, positive = surplus). |
 | **7-Day Avg Balance** | `kcal/day` | Rolling 7-day average daily deficit or surplus (`7d Avg Intake − Maintenance`), plus total 7-day net kcal. |
 | **Weekly Weight Rate** | `kg/week` | Rate of trend weight change normalized to a 7-day pace. |
 | **Daily Calorie Target & ETA** | `kcal/day`, `weeks` | *(Goal Mode)* Recommended daily intake (`Maintenance + Target Daily Balance`) and estimated time to reach your optional Goal Weight. |
+
+### Missing Days
+Estimates are used in calculations only; they are never saved or exported.
+
+* **Weight:** interpolated linearly between two real weigh-ins. The trend is not extended past the latest weigh-in, and maintenance holds its last estimate when there are too few recent weigh-ins.
+* **Intake:** estimated from the previous 28 days as `(sum of same day type + 2 × overall mean) / (count of same day type + 2)`, where day type is weekday or weekend. Unlogged days have no daily balance.
 
 ### 3. Modular Custom Measurements
 Click **Metrics** in the top bar to enable presets or create your own measurements at any time. Active measurements automatically appear in the daily entry form, history table, CSV/JSON exports, and custom chart selector.
