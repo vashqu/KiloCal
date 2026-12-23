@@ -2,7 +2,7 @@
  * KiloCal — Lightweight Interactive SVG Charts (Zero External Dependencies)
  * Renders:
  *  1) Weight & Trend (EMA) chart + optional Goal Weight line
- *  2) Calorie Intake bars (color-coded deficit/surplus) + Adaptive Maintenance line
+ *  2) Calorie Intake bars (color-coded deficit/surplus) + Adaptive Maintenance line + optional target line
  *  3) Custom Modular Metric chart (e.g. Hip, Waist, Steps)
  */
 (function (global) {
@@ -265,6 +265,15 @@
       bar.addEventListener('mouseleave', hideTooltip);
       svg.appendChild(bar);
     });
+
+    // Optional daily target dashed line
+    if (typeof targetKcal === 'number' && Number.isFinite(targetKcal)) {
+      const ty = yOf(targetKcal);
+      svg.appendChild(el('line', {
+        x1: pad.left, y1: ty, x2: W - pad.right, y2: ty,
+        stroke: 'var(--text)', 'stroke-width': 1.5, 'stroke-dasharray': '5 4', opacity: 0.75, 'pointer-events': 'none'
+      }));
+    }
 
     // Adaptive Maintenance Line
     const tdeePts = pts

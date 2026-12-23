@@ -10,7 +10,7 @@ A lightweight, fast, browser-only daily weight and calorie tracker that calculat
 
 1. Double-click `index.html` (or drag it into Chrome, Safari, Firefox, or Edge).
 2. Log your daily **Weight (kg)** and **Intake (kcal)** and press **Save**.
-3. *(Optional)* Click **Load 30-day sample data** to preview charts and adaptive calculations immediately.
+3. *(Optional)* Click **Load 30-day sample data** to preview charts and adaptive calculations immediately. If you already have logs, it asks first, because it replaces the last 30 days.
 
 ---
 
@@ -26,11 +26,11 @@ A lightweight, fast, browser-only daily weight and calorie tracker that calculat
 | Metric | Unit | How It Works |
 | :--- | :--- | :--- |
 | **Trend Weight (EMA)** | `kg` | Exponential moving average (`α = 0.16`) that smooths out daily water, salt, and digestion fluctuations. |
-| **Maintenance (Adaptive TDEE)** | `kcal/day` | Estimated daily calories to stay the same weight, calculated over a rolling lookback window (14 / 21 / 28 days): `Avg Intake − (ΔTrend Weight × 7,700 / Span Days)`, measured between real weigh-ins. Smoothly blends with an optional initial prior during your first ~10 days. |
+| **Maintenance (Adaptive TDEE)** | `kcal/day` | Estimated daily calories to stay the same weight, calculated over a rolling lookback window (21 days by default, or 14 / 28): `Avg Intake − (ΔTrend Weight × 7,700 / Span Days)`, measured between real weigh-ins. Intake counts up to the day before the last weigh-in, so a half-logged today does not affect it. Smoothly blends with an optional initial prior during your first ~10 days. |
 | **Selected Day Balance** | `kcal` | `Intake − Maintenance` for the selected date (negative = deficit, positive = surplus). |
 | **7-Day Avg Balance** | `kcal/day` | Rolling 7-day average daily deficit or surplus (`7d Avg Intake − Maintenance`), plus total 7-day net kcal. |
-| **Weekly Weight Rate** | `kg/week` | Rate of trend weight change normalized to a 7-day pace. |
-| **Daily Calorie Target & ETA** | `kcal/day`, `weeks` | *(Goal Mode)* Recommended daily intake (`Maintenance + Target Daily Balance`) and estimated time to reach your optional Goal Weight. |
+| **Weekly Weight Rate** | `kg/week`, `%` | Trend weight change over the lookback window, normalized to a 7-day pace and shown as a percentage of body weight. Losing more than 1% per week is flagged. |
+| **Daily Calorie Target & ETA** | `kcal/day`, `weeks` | *(Goal Mode)* Recommended daily intake (`Maintenance + Target Daily Balance`, never below 1,000 kcal) and estimated time to reach your optional Goal Weight at your current pace (target pace until there are 12 days of weigh-ins). |
 
 ### Missing Days
 Estimates are used in calculations only; they are never saved or exported.
@@ -51,10 +51,10 @@ Click **Metrics** in the top bar to enable presets or create your own measuremen
 * **Quick Daily Logging:** Date stepper (`<`, `>`, `Today`), keyboard-friendly inputs, and one-click editing or deletion from the history log.
 * **Interactive SVG Charts:**
   * **Weight & Trend:** Daily scale dots, smooth EMA trend line, and optional dashed goal weight line.
-  * **Calories vs. Maintenance:** Deficit/surplus color-coded daily intake bars overlaid with your adaptive maintenance line.
+  * **Calories vs. Maintenance:** Deficit/surplus color-coded daily intake bars overlaid with your adaptive maintenance line and dashed daily target.
   * **Custom Metric Chart:** Dedicated trend line for any custom measurement you add.
   * Includes hover tooltips and `14D`, `30D`, `90D`, and `All` timeframe toggles.
-* **Goal Mode:** Configure target daily deficit/surplus, optional goal weight, initial maintenance prior, and adaptive lookback window (`14`, `21`, or `28` days).
+* **Goal Mode:** Configure target daily deficit/surplus, optional goal weight, initial maintenance prior, and adaptive lookback window (`14`, `21`, or `28` days; default `21`).
 * **Light & Dark Mode:** Follows your system theme by default with a persistent manual toggle.
 * **Local Storage & Auto-Compaction:**
   * All data stays in browser `localStorage` (~100 bytes per daily entry; 10 years ≈ 365 KB).

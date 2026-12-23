@@ -13,6 +13,9 @@
   let historyTab = 'daily'; // 'daily' | 'weekly'
   let selectedCustomChartId = '';
 
+  const MIN_TARGET_KCAL = 1000;
+  const MAX_LOSS_PCT_PER_WEEK = 1; // Faster loss raises the risk of losing muscle
+
   const $ = (id) => document.getElementById(id);
 
   function init() {
@@ -183,10 +186,13 @@
         tdeeSub.textContent = `Intake logged ${s.tdeeDaysLogged}/${s.tdeeDaysTotal} days`;
       } else if (s.tdeeConfidence === 'building') {
         tdeeBadge.textContent = 'Refining';
-        tdeeSub.textContent = `Blended with prior (${s.tdeeWindowUsed}d logged)`;
+        tdeeSub.textContent = `Blended with earlier estimate (${s.tdeeWindowUsed}d of weigh-ins)`;
+      } else if (s.tdeeConfidence === 'held') {
+        tdeeBadge.textContent = 'On hold';
+        tdeeSub.textContent = 'Log weight & calories to update';
       } else {
         tdeeBadge.textContent = 'Initial';
-        tdeeSub.textContent = 'Using initial estimate; log 4+ days to adapt';
+        tdeeSub.textContent = 'Starting guess; needs weight & calories';
       }
     } else {
       tdeeEl.textContent = '—';
@@ -223,9 +229,11 @@
     const trendBadge = $('kpi-trend-badge');
     if (s.trendWeight !== null) {
       trendEl.textContent = s.trendWeight.toFixed(1) + ' kg';
+      const tooFast = s.paceSettled && s.weeklyWeightPct < -MAX_LOSS_PCT_PER_WEEK;
+      trendBadge.className = tooFast ? 'badge badge-surplus' : 'badge';
       if (s.weeklyWeightRate !== null) {
         const sign = s.weeklyWeightRate > 0 ? '+' : '';
-        trendBadge.textContent = `${sign}${s.weeklyWeightRate.toFixed(2)} kg/wk`;
+        trendBadge.textContent = `${sign}${s.weeklyWeightRate.toFixed(2)} kg/wk · ${Math.abs(s.weeklyWeightPct).toFixed(1)}%`;
       } else {
         trendBadge.textContent = 'Smoothed';
       }
@@ -235,8 +243,10 @@
       trendSub.textContent = s.latestScaleWeight !== null
         ? `Scale: ${s.latestScaleWeight.toFixed(1)} kg (${scaleDiff >= 0 ? '+' : ''}${scaleDiff.toFixed(1)} vs trend)`
         : 'Exponential moving average';
+      if (tooFast) trendSub.textContent = `Over ${MAX_LOSS_PCT_PER_WEEK}%/wk can cost muscle`;
     } else {
       trendEl.textContent = '—';
+      trendBadge.className = 'badge';
       trendBadge.textContent = 'Smoothed';
       trendSub.textContent = 'Reduces daily scale noise';
     }
@@ -270,6 +280,15 @@
     }
   }
 
+  // Daily target after the minimum is applied, and the balance that target really gives
+  function getTarget() {
+    const wanted = Number(state.settings.targetBalance) || 0;
+    const tdee = analysis.summary.currentTdee;
+    if (tdee === null) return { kcal: null, balance: wanted, atMinimum: false };
+    const kcal = Math.max(MIN_TARGET_KCAL, Math.round(tdee + wanted));
+    return { kcal, balance: kcal - tdee, atMinimum: tdee + wanted < MIN_TARGET_KCAL };
+  }
+
   function renderGoalStrip() {
     const strip = $('goal-strip');
     const cfg = state.settings;
@@ -281,9 +300,11 @@
     }
     strip.classList.remove('hidden');
 
-    const targetBal = Number(cfg.targetBalance) || 0;
-    const targetKcal = s.currentTdee !== null ? Math.max(1000, Math.round(s.currentTdee + targetBal)) : null;
-    $('goal-target-kcal').textContent = targetKcal !== null ? targetKcal.toLocaleString() + ' kcal/day' : '—';
+    const target = getTarget();
+    const targetBal = target.balance;
+    $('goal-target-kcal').textContent = target.kcal !== null
+      ? target.kcal.toLocaleString() + ' kcal/day' + (target.atMinimum ? ' (minimum)' : '')
+      : '—';
 
     const kgPerWeek = (targetBal * 7) / KC.Calc.KCAL_PER_KG;
     $('goal-target-pace').textContent = `${targetBal > 0 ? '+' : ''}${targetBal} kcal/d (${kgPerWeek > 0 ? '+' : ''}${kgPerWeek.toFixed(2)} kg/wk)`;
@@ -296,14 +317,17 @@
     if (typeof cfg.goalWeight === 'number' && Number.isFinite(cfg.goalWeight) && s.trendWeight !== null) {
       etaWrap.classList.remove('hidden');
       const remaining = cfg.goalWeight - s.trendWeight;
+      // Use the real pace once there is enough data, and the planned one until then
+      const pace = s.paceSettled ? s.weeklyWeightRate : kgPerWeek;
+      $('goal-eta-label').textContent = s.paceSettled ? 'Goal ETA (current pace)' : 'Goal ETA (target pace)';
       if (Math.abs(remaining) < 0.15) {
         $('goal-eta').textContent = 'Goal reached!';
-      } else if ((remaining < 0 && kgPerWeek < -0.05) || (remaining > 0 && kgPerWeek > 0.05)) {
-        const weeks = Math.abs(remaining / kgPerWeek);
+      } else if ((remaining < 0 && pace < -0.05) || (remaining > 0 && pace > 0.05)) {
+        const weeks = Math.abs(remaining / pace);
         const etaDate = KC.Calc.addDays(KC.Calc.todayStr(), Math.round(weeks * 7));
         $('goal-eta').textContent = `~${weeks.toFixed(1)} wks (${KC.Calc.shortDateLabel(etaDate)})`;
       } else {
-        $('goal-eta').textContent = `${remaining > 0 ? '+' : ''}${remaining.toFixed(1)} kg to go`;
+        $('goal-eta').textContent = `${remaining > 0 ? '+' : ''}${remaining.toFixed(1)} kg to go${s.paceSettled ? ' (stalled)' : ''}`;
       }
     } else {
       etaWrap.classList.add('hidden');
@@ -317,9 +341,8 @@
     const wRes = KC.Charts.renderWeightChart($('chart-weight'), analysis.series, chartRange, goalW);
     $('chart-weight-delta').textContent = wRes.deltaText;
 
-    const targetKcal = (state.settings.goalEnabled && analysis.summary.currentTdee !== null)
-      ? analysis.summary.currentTdee + (Number(state.settings.targetBalance) || 0)
-      : null;
+    const targetKcal = state.settings.goalEnabled ? getTarget().kcal : null;
+    $('legend-target-wrap').classList.toggle('hidden', targetKcal === null);
     const kRes = KC.Charts.renderKcalChart($('chart-kcal'), analysis.series, chartRange, targetKcal);
     $('chart-kcal-avg').textContent = kRes.avgText;
 
@@ -445,7 +468,7 @@
     $('setting-target-balance').value = s.targetBalance ?? -400;
     $('setting-goal-weight').value = s.goalWeight ?? '';
     $('setting-prior-tdee').value = s.priorTdee ?? 2250;
-    $('setting-tdee-window').value = String(s.tdeeWindow || 14);
+    $('setting-tdee-window').value = String(s.tdeeWindow || 21);
     openModal('modal-goal');
   }
 
@@ -457,7 +480,7 @@
     state.settings.goalWeight = gw !== '' ? parseFloat(gw) : null;
     const prior = parseInt($('setting-prior-tdee').value, 10);
     state.settings.priorTdee = Number.isFinite(prior) ? prior : 2250;
-    state.settings.tdeeWindow = parseInt($('setting-tdee-window').value, 10) || 14;
+    state.settings.tdeeWindow = parseInt($('setting-tdee-window').value, 10) || 21;
 
     persist();
     closeModal('modal-goal');
@@ -675,6 +698,8 @@
     });
 
     const loadSample = () => {
+      if (Object.keys(state.entries).length > 0
+        && !confirm('Sample data will replace your logs from the last 30 days and your goal settings. This cannot be undone. Export a backup first if you want to keep them.\n\nLoad sample data anyway?')) return;
       state = KC.Storage.generateSampleData(state);
       const saved = persist();
       loadDateIntoForm(KC.Calc.todayStr());

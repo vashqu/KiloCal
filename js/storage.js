@@ -11,7 +11,7 @@
 
   function defaultState() {
     return {
-      version: 1,
+      version: 2,
       entries: {},        // { "YYYY-MM-DD": { weight: number|null, kcal: number|null, custom: { [id]: number } } }
       weeklyArchive: [],  // [ { weekStart, weekEnd, avgWeight, trendWeightEnd, avgKcal, daysLogged, customAvgs } ]
       metrics: [],        // Custom modular metrics
@@ -21,7 +21,7 @@
         targetBalance: -400,  // kcal/day (-400 = deficit)
         goalWeight: null,     // kg or null
         priorTdee: 2250,      // initial stabilizing prior (kcal)
-        tdeeWindow: 14,       // rolling lookback window (days)
+        tdeeWindow: 21,       // rolling lookback window (days)
         compactAfterDays: 365 // 0 = only if > 2 MB
       }
     };
@@ -156,6 +156,14 @@
       });
   }
 
+  // Version 1 saved the old 14-day default with every log. Drop it once so the 21-day
+  // default applies; a 14-day window chosen after that is kept.
+  function savedSettings(data) {
+    const settings = Object.assign({}, data.settings);
+    if (!(data.version >= 2) && settings.tdeeWindow === 14) delete settings.tdeeWindow;
+    return settings;
+  }
+
   function readStored() {
     try {
       return global.localStorage.getItem(STORAGE_KEY);
@@ -172,11 +180,11 @@
       const parsed = JSON.parse(raw);
       const base = defaultState();
       return {
-        version: 1,
+        version: base.version,
         entries: cleanEntries(parsed.entries),
         weeklyArchive: cleanArchive(parsed.weeklyArchive),
         metrics: cleanMetrics(parsed.metrics),
-        settings: Object.assign({}, base.settings, parsed.settings || {})
+        settings: Object.assign({}, base.settings, savedSettings(parsed))
       };
     } catch (e) {
       console.warn('KiloCal: Failed to read localStorage, starting fresh.', e);
@@ -327,7 +335,7 @@
       cleanMetrics(currentState.metrics).concat(cleanMetrics(parsed.metrics))
         .forEach((m) => metricMap.set(m.id, m));
       merged.metrics = Array.from(metricMap.values());
-      merged.settings = Object.assign({}, merged.settings, currentState.settings, parsed.settings || {});
+      merged.settings = Object.assign({}, merged.settings, currentState.settings, savedSettings(parsed));
       return { state: merged, importedCount: Object.keys(imported).length };
     }
 

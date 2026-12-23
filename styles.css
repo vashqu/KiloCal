@@ -483,6 +483,7 @@ input:focus, select:focus {
 .dot-deficit { background: var(--deficit); }
 .dot-surplus { background: var(--surplus); }
 .dot-tdee { background: var(--tdee-line); }
+.dot-target { background: var(--text); opacity: 0.75; }
 .dot-custom { background: var(--custom-line); }
 
 .chart-meta {

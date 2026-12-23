@@ -127,7 +127,7 @@
   function analyze(state) {
     const entries = state.entries || {};
     const settings = state.settings || {};
-    const windowDays = Math.max(7, Number(settings.tdeeWindow) || 14);
+    const windowDays = Math.max(7, Number(settings.tdeeWindow) || 21);
     const priorTdee = Number(settings.priorTdee) || null;
 
     const dates = Object.keys(entries).sort();
@@ -149,7 +149,9 @@
           tdeeDaysTotal: 0,
           trendWeight: null,
           latestScaleWeight: null,
-          weeklyWeightRate: null
+          weeklyWeightRate: null,
+          weeklyWeightPct: null,
+          paceSettled: false
         }
       };
     }
@@ -175,6 +177,9 @@
     const firstKcalDate = dates.find((d) => typeof entries[d].kcal === 'number');
     let lastEstimate = null;
     let matureEstimate = null;
+    // How the newest estimate was made: 'initial' (prior only), 'building', 'high' or 'held'
+    let tdeeConfidence = 'none';
+    let tdeeSpanDays = 0;
     let intakeCoverage = { logged: 0, days: 0 };
 
     series.forEach((pt, idx) => {
@@ -194,9 +199,15 @@
         ? daysBetween(weightPts[0].date, weightPts[weightPts.length - 1].date)
         : 0;
 
-      if (spanDays >= 2 && kcalCount >= 2) {
-        const from = minDate > firstKcalDate ? minDate : firstKcalDate;
-        const intake = averageIntake(entries, from, pt.date);
+      // A morning weigh-in reflects food up to the day before, so intake runs from the first
+      // weigh-in to the day before the last one. A half-logged today is therefore left out.
+      let intake = null;
+      if (spanDays >= 2 && firstKcalDate) {
+        const from = weightPts[0].date > firstKcalDate ? weightPts[0].date : firstKcalDate;
+        intake = averageIntake(entries, from, addDays(weightPts[weightPts.length - 1].date, -1));
+      }
+
+      if (intake && intake.logged >= 2) {
         const deltaKg = weightPts[weightPts.length - 1].trendWeight - weightPts[0].trendWeight;
         const rawObservedTdee = intake.avg - (deltaKg * KCAL_PER_KG) / spanDays;
 
@@ -214,13 +225,17 @@
         pt.estMaintenance = tdee;
         lastEstimate = tdee;
         if (spanDays >= MATURE_SPAN_DAYS) matureEstimate = tdee;
+        tdeeConfidence = spanDays >= MATURE_SPAN_DAYS ? 'high' : 'building';
+        tdeeSpanDays = spanDays;
         intakeCoverage = intake;
       } else if (lastEstimate !== null) {
-        // Too few recent weigh-ins: hold the last estimate
+        // Too few recent weigh-ins or calories: hold the last estimate
         pt.estMaintenance = lastEstimate;
+        tdeeConfidence = 'held';
       } else if (priorTdee && kcalCount >= 1) {
         // Fallback to prior on Day 1-2 if configured
         pt.estMaintenance = Math.round(priorTdee);
+        tdeeConfidence = 'initial';
       }
 
       if (pt.kcal !== null && pt.estMaintenance !== null) {
@@ -246,21 +261,13 @@
       : { avg: null, logged: 0, days: 0 };
     const rolling7AvgKcal = week.logged ? Math.round(week.avg) : null;
 
-    // Latest TDEE and confidence
+    // Latest TDEE
     let currentTdee = null;
     for (let i = series.length - 1; i >= 0; i--) {
       if (series[i].estMaintenance !== null) {
         currentTdee = series[i].estMaintenance;
         break;
       }
-    }
-
-    const totalSpan = daysBetween(series[0].date, latestDate) + 1;
-    let tdeeConfidence = 'none';
-    if (currentTdee !== null) {
-      if (totalSpan >= 14 && series.length >= 10) tdeeConfidence = 'high';
-      else if (totalSpan >= 6 && series.length >= 4) tdeeConfidence = 'building';
-      else tdeeConfidence = 'initial';
     }
 
     const rolling7AvgBalance = (rolling7AvgKcal !== null && currentTdee !== null)
@@ -272,17 +279,18 @@
     const weightSeries = series.filter((p) => p.weight !== null);
     const latestWeightPt = weightSeries.length ? weightSeries[weightSeries.length - 1] : null;
     let weeklyWeightRate = null;
+    let weeklyWeightPct = null;
+    let paceSettled = false;
     if (weightSeries.length >= 2) {
-      // Compare latest trend weight to ~7-14 days earlier
-      const targetLookback = addDays(latestWeightPt.date, -7);
-      let refPt = weightSeries[0];
-      for (let i = weightSeries.length - 2; i >= 0; i--) {
-        refPt = weightSeries[i];
-        if (weightSeries[i].date <= targetLookback) break;
-      }
+      // Measured over the adaptive window, because a single week is mostly water noise
+      const windowStart = addDays(latestWeightPt.date, -windowDays);
+      const refPt = weightSeries.find((p) => p.date >= windowStart);
       const span = daysBetween(refPt.date, latestWeightPt.date);
       if (span >= 2) {
-        weeklyWeightRate = Number((((latestWeightPt.trendWeight - refPt.trendWeight) / span) * 7).toFixed(2));
+        const rate = ((latestWeightPt.trendWeight - refPt.trendWeight) / span) * 7;
+        weeklyWeightRate = Number(rate.toFixed(2));
+        weeklyWeightPct = Number(((rate / latestWeightPt.trendWeight) * 100).toFixed(1));
+        paceSettled = span >= MATURE_SPAN_DAYS;
       }
     }
 
@@ -293,7 +301,7 @@
       summary: {
         currentTdee,
         tdeeConfidence,
-        tdeeWindowUsed: Math.min(windowDays, totalSpan),
+        tdeeWindowUsed: tdeeSpanDays,
         rolling7AvgKcal,
         rolling7AvgBalance,
         rolling7TotalBalance,
@@ -303,7 +311,9 @@
         tdeeDaysTotal: intakeCoverage.days,
         trendWeight: latestWeightPt ? Number(latestWeightPt.trendWeight.toFixed(1)) : null,
         latestScaleWeight: latestWeightPt ? latestWeightPt.weight : null,
-        weeklyWeightRate
+        weeklyWeightRate,
+        weeklyWeightPct,
+        paceSettled
       }
     };
   }
